@@ -1,0 +1,67 @@
+{
+  "name": "@sam0sva1/llmkit",
+  "version": "0.1.0",
+  "description": "Shared LLM plumbing for Node services: a vendor-neutral provider contract, strict JSON-schema structured outputs via zod, tolerant JSON extraction, and prompt/schema version tags. TypeScript port of github.com/sam0sva1/llmkit.",
+  "license": "MIT",
+  "author": "sam0sva1",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "exports": {
+    "./package.json": "./package.json",
+    "./provider": {
+      "types": "./dist/provider/index.d.ts",
+      "default": "./dist/provider/index.js"
+    },
+    "./provider/openrouter": {
+      "types": "./dist/provider/openrouter/index.d.ts",
+      "default": "./dist/provider/openrouter/index.js"
+    },
+    "./parse": {
+      "types": "./dist/parse/index.d.ts",
+      "default": "./dist/parse/index.js"
+    },
+    "./schema": {
+      "types": "./dist/schema/index.d.ts",
+      "default": "./dist/schema/index.js"
+    },
+    "./promptver": {
+      "types": "./dist/promptver/index.d.ts",
+      "default": "./dist/promptver/index.js"
+    },
+    "./model": {
+      "types": "./dist/model/index.d.ts",
+      "default": "./dist/model/index.js"
+    },
+    "./run": {
+      "types": "./dist/run/index.d.ts",
+      "default": "./dist/run/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "fmt": "prettier --write .",
+    "fmt-check": "prettier --check ."
+  },
+  "dependencies": {
+    "openai": "^7.8.0"
+  },
+  "peerDependencies": {
+    "zod": "^4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "prettier": "^3.9.6",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.11",
+    "zod": "^4.5.1"
+  }
+}

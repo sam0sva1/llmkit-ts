@@ -1,0 +1,16 @@
+{
+  "model": "vendor/model-b",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Который час?"
+    }
+  ],
+  "provider": {
+    "order": [
+      "Alpha",
+      "Beta"
+    ],
+    "allow_fallbacks": false
+  }
+}

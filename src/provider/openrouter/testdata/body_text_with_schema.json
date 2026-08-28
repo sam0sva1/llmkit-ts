@@ -1,0 +1,49 @@
+{
+  "model": "vendor/model-a",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Разбери: Я 今天 очень занят"
+    }
+  ],
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "sentence_analysis",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "intent": {
+            "type": "string",
+            "description": "What was meant"
+          },
+          "target": {
+            "type": "string",
+            "description": "The corrected form"
+          },
+          "note": {
+            "description": "An aside, or null",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "intent",
+          "target",
+          "note"
+        ],
+        "additionalProperties": false
+      },
+      "strict": true
+    }
+  },
+  "provider": {
+    "order": [
+      "Alpha"
+    ],
+    "allow_fallbacks": true
+  }
+}

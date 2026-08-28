@@ -1,0 +1,72 @@
+{
+  "model": "vendor/vision-model",
+  "messages": [
+    {
+      "role": "system",
+      "content": "You identify what is in the picture."
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "What is this?"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/png;base64,AAAA"
+          }
+        }
+      ]
+    }
+  ],
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "recognition",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "intent": {
+            "type": "string",
+            "description": "What was meant"
+          },
+          "target": {
+            "type": "string",
+            "description": "The corrected form"
+          },
+          "note": {
+            "description": "An aside, or null",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "intent",
+          "target",
+          "note"
+        ],
+        "additionalProperties": false
+      },
+      "strict": true,
+      "description": "What the picture shows"
+    }
+  },
+  "temperature": 0,
+  "max_tokens": 500,
+  "provider": {
+    "order": [
+      "Alpha",
+      "Beta"
+    ],
+    "allow_fallbacks": false
+  },
+  "reasoning": {
+    "effort": "high",
+    "exclude": true
+  }
+}

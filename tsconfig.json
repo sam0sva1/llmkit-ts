@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"],
+    // Lets example.test.ts use the real consumer-facing import specifiers
+    // while resolving to src (no build needed for typecheck/tests). Consumers
+    // resolve the same names through the exports map instead.
+    "paths": {
+      "@sam0sva1/llmkit/*": ["./src/*/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "example.test.ts", "vitest.config.ts"]
+}

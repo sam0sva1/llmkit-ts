@@ -1,0 +1,41 @@
+# Mirrors llmkit-go's CI shape: format gate, type gate, tests.
+# 22 is the module floor (openai@7 requires it; AbortSignal.any needs >=20.3
+# anyway). 24 is the current LTS consumers are moving to. Both must stay green,
+# or the engines claim in package.json is fiction.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: format
+        run: npm run fmt-check
+
+      - name: typecheck
+        run: npm run typecheck
+
+      # Live-API tests self-skip without LLMKIT_LIVE, so CI never spends money.
+      - name: test
+        run: npm test
+
+      - name: build
+        run: npm run build
