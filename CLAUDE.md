@@ -17,7 +17,8 @@ npm run typecheck             # tsc --noEmit
 npm run fmt-check             # prettier (CI gate); npm run fmt to fix
 npm run build                 # tsc -p tsconfig.build.json → dist/
 UPDATE_GOLDEN=1 npx vitest run src/provider/openrouter/golden.test.ts  # regenerate fixtures — read the diff
-LLMKIT_LIVE=1 LLM_API_KEY=... npm test   # live suite, the release gate
+make test-live                # live suite, the release gate; key comes from .env (see .env.example)
+LLMKIT_LIVE=1 LLM_API_KEY=... npm test   # the same without a .env
 ```
 
 CI (`.github/workflows/ci.yml`): Node 22 + 24, fmt-check / typecheck / test / build.

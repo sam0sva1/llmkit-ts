@@ -119,6 +119,12 @@ only coverage of vision, end-to-end strict schemas (constraints included), and
 the reasoning budget:
 
 ```
+make test-live          # reads LLM_API_KEY from .env (copy .env.example)
+```
+
+or, without a `.env`:
+
+```
 LLMKIT_LIVE=1 LLM_API_KEY=... npm test
 ```
 
