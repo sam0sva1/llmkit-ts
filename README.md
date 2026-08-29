@@ -16,15 +16,16 @@ npm install <git url of this repo>   # `prepare` builds dist on install
 
 ## Packages (subpath exports)
 
-| Import                                 | What it does                                                                                  |
-| -------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `@sam0sva1/llmkit/provider`            | The request/response contract. No vendor names appear here.                                   |
-| `@sam0sva1/llmkit/provider/openrouter` | The only subpath that names a vendor; speaks to any OpenAI-compatible endpoint via `baseURL`. |
-| `@sam0sva1/llmkit/parse`               | Pull JSON out of a model's answer — markdown fences, surrounding prose, decoy braces.         |
-| `@sam0sva1/llmkit/schema`              | Build a strict-mode-safe `ResponseSchema` from a zod type; check hand-written schemas.        |
-| `@sam0sva1/llmkit/promptver`           | Short, collision-resistant version tags for prompts and schemas.                              |
-| `@sam0sva1/llmkit/model`               | Which model to call (`Ref`), and separately what it costs (`Priced`).                         |
-| `@sam0sva1/llmkit/run`                 | The one call sequence: call, decode, optionally fall back to a second model.                  |
+| Import                                 | What it does                                                                                   |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `@sam0sva1/llmkit/provider`            | The request/response contract. No vendor names appear here.                                    |
+| `@sam0sva1/llmkit/provider/openrouter` | The only subpath that names a vendor; speaks to any OpenAI-compatible endpoint via `baseURL`.  |
+| `@sam0sva1/llmkit/parse`               | Pull JSON out of a model's answer — markdown fences, surrounding prose, decoy braces.          |
+| `@sam0sva1/llmkit/schema`              | Build a strict-mode-safe `ResponseSchema` from a zod type; check hand-written schemas.         |
+| `@sam0sva1/llmkit/promptver`           | Short, collision-resistant version tags for prompts and schemas.                               |
+| `@sam0sva1/llmkit/model`               | Which model to call (`Ref`), and separately what it costs (`Priced`).                          |
+| `@sam0sva1/llmkit/run`                 | The one call sequence: call, decode, optionally fall back to a second model.                   |
+| `@sam0sva1/llmkit/evalharness`         | Resumable model benchmarks: cases × candidates, per-job persistence, retries, judging, report. |
 
 ## One call
 

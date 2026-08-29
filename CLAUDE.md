@@ -33,7 +33,10 @@ distinguishes "truncated answer" from "not a value"), `schema` (zod lives
 ONLY here; `response()` validates strictness on the zod def tree at
 construction), `promptver` (`hash` is byte-compatible with Go; `hashJson` is
 not), `model` (`Ref` vs `Priced`), `run` (`run`/`runWithFallback`, errors are
-`RunError` carrying `response` and `usedFallback`).
+`RunError` carrying `response` and `usedFallback`), `evalharness`
+(`Suite`/`execute`: cases × candidates, per-job atomic persistence, resume,
+retries, judging, markdown report — `jobKey` is byte-compatible with Go,
+`paramsFingerprint` is not, so run directories are per-language).
 
 Dependency policy: `openai` in dependencies; `zod` in peerDependencies (^4.5,
 consumers pass their own schemas in) + devDependencies. The list does not
@@ -45,6 +48,13 @@ not aspirational. Deliberate deviations from the Go original (no `Lenient`,
 no `UnmarshalStrict`, no `MustHashJSON`, construction-time strictness) are
 documented in README.md — do not "fix" them back into parity.
 
-The port plan and decisions: `~/.claude/plans/llmkit-ts/main.md`; evalharness
-is deliberately NOT ported yet (phase 2, notes in
-`~/.claude/plans/llmkit-ts/evalharness-port-notes.md`).
+The port plan and decisions: `~/.claude/plans/llmkit-ts/main.md`. `evalharness`
+(phase 2) was ported 2026-08-29 from the notes in
+`~/.claude/plans/llmkit-ts/evalharness-port-notes.md` — resumable model
+benchmarks: suite/store/judge/report/fingerprint/env in `src/evalharness/`,
+first consumer is manmon's eval suite. Persisted Result JSON matches the Go
+shape field-for-field, but run directories are per-language
+(paramsFingerprint float formatting differs). Deliberate deviation from Go:
+a throw from the project's run() is treated as an attempt failure (retried),
+not a panic-equivalent — TS cannot distinguish the two; return `{raw, error}`
+instead of throwing when the provider answered, or billing is lost.

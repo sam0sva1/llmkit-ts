@@ -41,6 +41,10 @@
     "./run": {
       "types": "./dist/run/index.d.ts",
       "default": "./dist/run/index.js"
+    },
+    "./evalharness": {
+      "types": "./dist/evalharness/index.d.ts",
+      "default": "./dist/evalharness/index.js"
     }
   },
   "scripts": {
