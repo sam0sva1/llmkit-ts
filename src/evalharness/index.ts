@@ -21,20 +21,16 @@ import type { Provider, Request, Response as ProviderResponse, Usage } from '../
 import { configFromEnv, withDefaults, type Config, type ResolvedConfig } from './env.js';
 import { isSafePathSegment, jobFileName, jobKey, paramsFingerprint } from './fingerprint.js';
 import { runJudge } from './judge.js';
-import { renderMarkdown, summarize } from './report.js';
+import { renderMarkdown, sameRef, summarize } from './report.js';
+import { addUsage, retry, zeroUsage } from './retry.js';
 import { Store, writeFileAtomic, REPORT_FILE } from './store.js';
 
+// The names exported here ARE the subpath's public API — each one a semver
+// commitment used by real consumers. Internal plumbing (fingerprint, store,
+// retry, report rendering, judge internals) is deliberately NOT re-exported;
+// tests import those modules directly. Mirrors the Go package's narrow
+// surface.
 export { configFromEnv, withDefaults, type Config };
-export {
-  jobKey,
-  jobFileName,
-  paramsFingerprint,
-  sanitizeSegment,
-  isSafePathSegment,
-} from './fingerprint.js';
-export { summarize, sameRef, percentile, resultsForCase, renderMarkdown } from './report.js';
-export { verdictKey } from './judge.js';
-export { writeFileAtomic, Store, type Manifest, type VerdictRecord } from './store.js';
 
 /**
  * Case is one fixture. Both methods are required rather than optional: an
@@ -213,17 +209,6 @@ export class ExecuteError<C extends Case, R> extends Error {
   }
 }
 
-export function zeroUsage(): Usage {
-  return { promptTokens: 0, completionTokens: 0, totalTokens: 0, reasoningTokens: 0 };
-}
-
-export function addUsage(total: Usage, one: Usage): void {
-  total.promptTokens += one.promptTokens;
-  total.completionTokens += one.completionTokens;
-  total.totalTokens += one.totalTokens;
-  total.reasoningTokens += one.reasoningTokens;
-}
-
 /**
  * validate rejects a suite that cannot produce a trustworthy report — before
  * the first paid call, because two of these mistakes (duplicate case ID,
@@ -298,6 +283,16 @@ export function validate<C extends Case, R>(s: Suite<C, R>): void {
 
   s.candidates.forEach((m, i) => {
     if (m.slug === '') throw new Error(`llmkit/evalharness: candidates[${i}] has no slug`);
+    // Two identical refs share a jobKey and a result file: the same job is
+    // dispatched and PAID twice, the second silently overwriting the first.
+    // Same slug pinned to different upstreams is a different candidate.
+    for (let k = 0; k < i; k++) {
+      if (sameRef(s.candidates[k]!, m)) {
+        throw new Error(
+          `llmkit/evalharness: duplicate candidate "${m.slug}" (candidates[${k}] and candidates[${i}]); the same (model, case) job would be paid for twice`,
+        );
+      }
+    }
   });
 }
 
@@ -492,7 +487,8 @@ function normalizeStored<C extends Case, R>(value: unknown): Result<C, R> {
     costUsd: v.costUsd ?? 0,
     attempts: v.attempts ?? 0,
     issues: v.issues ?? [],
-    observations: v.observations,
+    // ?? undefined: a stored JSON null must not reach summarize's .length.
+    observations: v.observations ?? undefined,
     errMsg: v.errMsg ?? '',
   };
 }
@@ -531,6 +527,13 @@ async function dispatch<C extends Case, R>(
   const runCtl = new AbortController();
   const onOuterAbort = () => runCtl.abort();
   signal?.addEventListener('abort', onOuterAbort, { once: true });
+  // addEventListener never fires for a signal that is ALREADY aborted — an
+  // upstream timeout that elapsed before dispatch would otherwise pay for the
+  // whole matrix (Go's context.WithCancel inherits cancellation; this is the
+  // TS equivalent).
+  if (signal?.aborted === true) {
+    runCtl.abort();
+  }
   // One call is enough to know the parameters changed; stopping there beats
   // re-running a whole matrix against results that cannot be compared to it.
   observer.onMismatch = () => runCtl.abort();
@@ -572,10 +575,26 @@ async function dispatch<C extends Case, R>(
     }
   };
 
-  const workers = Math.min(cfg.concurrency, pending.length);
-  await Promise.all(Array.from({ length: workers }, () => worker()));
+  // An unexpected worker rejection (most plausibly a throwing user logger)
+  // must land in `fatal` — execute turns that into ExecuteError WITH the
+  // partial report — and must not leak the outer-abort listener.
+  const guardedWorker = async () => {
+    try {
+      await worker();
+    } catch (err) {
+      if (fatal === undefined) {
+        fatal = err instanceof Error ? err : new Error(String(err));
+      }
+      runCtl.abort();
+    }
+  };
 
-  signal?.removeEventListener('abort', onOuterAbort);
+  try {
+    const workers = Math.min(cfg.concurrency, pending.length);
+    await Promise.all(Array.from({ length: workers }, () => guardedWorker()));
+  } finally {
+    signal?.removeEventListener('abort', onOuterAbort);
+  }
   return fatal;
 }
 
@@ -652,9 +671,14 @@ async function runJob<C extends Case, R>(
 
       res.response = outcome.parsed ?? null;
       res.raw = outcome.raw?.content ?? '';
-      res.issues = s.score(c, res.response);
-      res.observations = s.observe?.(c, res.response) ?? undefined;
     });
+
+    // Scored OUTSIDE the retry loop: score/observe are harness-side, and a
+    // bug in them must cost the one call already made — not attempts× paid
+    // re-calls of a provider that answered fine. (Go's equivalent: a panic in
+    // Score escapes retry and hits runJob's recover.)
+    res.issues = s.score(c, res.response);
+    res.observations = s.observe?.(c, res.response) ?? undefined;
   } catch (err) {
     // A partially-filled result would report a passing score for a call that
     // never landed. Usage and costUsd stay: the money was spent regardless.
@@ -665,72 +689,6 @@ async function runJob<C extends Case, R>(
     res.errMsg = err instanceof Error ? err.message : String(err);
   }
   return res;
-}
-
-/**
- * retry calls fn until it succeeds or attempts (a TOTAL, not retries after
- * the first) is exhausted, backing off between tries: 1s doubling, capped at
- * 30s — the usual failure is rate limiting, and unbounded doubling would
- * stall a long benchmark for minutes on one job.
- */
-export async function retry(
-  signal: AbortSignal | undefined,
-  attempts: number,
-  fn: (attempt: number) => Promise<void>,
-): Promise<void> {
-  let last: Error | undefined;
-
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    if (signal?.aborted) {
-      throw withLast(new Error('llmkit/evalharness: cancelled'), last);
-    }
-    try {
-      await fn(attempt);
-      return;
-    } catch (err) {
-      last = err instanceof Error ? err : new Error(String(err));
-    }
-    if (attempt === attempts) break;
-    // Cancelled mid-wait: abandon rather than sleep out the backoff and then
-    // spend another call on a signal that is already dead.
-    const aborted = await sleepOrAbort(backoffDelay(attempt), signal);
-    if (aborted) {
-      throw withLast(new Error('llmkit/evalharness: cancelled'), last);
-    }
-  }
-  throw last ?? new Error('llmkit/evalharness: retry exhausted without an error');
-}
-
-function withLast(err: Error, last: Error | undefined): Error {
-  if (last === undefined) return err;
-  return new Error(`${err.message} (last failure: ${last.message})`, { cause: last });
-}
-
-export function backoffDelay(attempt: number): number {
-  const base = 1000;
-  const max = 30_000;
-  if (attempt < 1) return base;
-  if (attempt > 5) return max; // 1<<5 already exceeds the cap
-  const d = base * 2 ** (attempt - 1);
-  return d < max ? d : max;
-}
-
-function sleepOrAbort(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve(true);
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve(false);
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(true);
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 function timestampRunId(): string {

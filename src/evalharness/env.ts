@@ -89,10 +89,12 @@ function envBool(env: Record<string, string | undefined>, key: string): boolean 
 function envPositiveInt(env: Record<string, string | undefined>, key: string): number | undefined {
   const raw = env[key];
   if (raw === undefined || raw === '') return undefined;
-  const v = Number(raw);
-  if (!Number.isInteger(v)) {
+  // Decimal digits only, like Go's strconv.Atoi: Number() would quietly
+  // accept '1e2', '0x10', ' 5' — malformed values must be loud, not lucky.
+  if (!/^[+-]?\d+$/.test(raw)) {
     throw new Error(`llmkit/evalharness: ${key}="${raw}" is not an integer`);
   }
+  const v = Number(raw);
   if (v < 1) {
     // An explicit 0 is not a request for the default: zero workers never
     // finishes and zero attempts never calls; guessing an intent would hide

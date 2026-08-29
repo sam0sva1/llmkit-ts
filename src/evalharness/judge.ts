@@ -3,15 +3,8 @@ import { applyRef } from '../model/index.js';
 import { userText, type Usage } from '../provider/index.js';
 import { lengthPrefixedSha256, sanitizeSegment } from './fingerprint.js';
 import { resultsForCase } from './report.js';
-import {
-  addUsage,
-  retry,
-  zeroUsage,
-  type Case,
-  type Logger,
-  type Result,
-  type Suite,
-} from './index.js';
+import type { Case, Logger, Result, Suite } from './index.js';
+import { addUsage, retry, zeroUsage } from './retry.js';
 import type { ResolvedConfig } from './env.js';
 import type { Store } from './store.js';
 import type { Ref } from '../model/index.js';

@@ -5,30 +5,31 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { Priced } from '../model/index.js';
 import type { Provider, Request, Response } from '../provider/index.js';
+// Public surface comes from index.js; internal plumbing is imported from its
+// modules directly — deliberately NOT re-exported (each index export is a
+// semver commitment).
 import {
   ExecuteError,
-  backoffDelay,
   configFromEnv,
   execute,
-  isSafePathSegment,
-  jobFileName,
-  jobKey,
-  paramsFingerprint,
   passed,
-  percentile,
-  renderMarkdown,
-  retry,
-  sanitizeSegment,
-  summarize,
   validate,
-  verdictKey,
   withDefaults,
-  zeroUsage,
   type Case,
   type Report,
   type Result,
   type Suite,
 } from './index.js';
+import {
+  isSafePathSegment,
+  jobFileName,
+  jobKey,
+  paramsFingerprint,
+  sanitizeSegment,
+} from './fingerprint.js';
+import { verdictKey } from './judge.js';
+import { percentile, renderMarkdown, summarize } from './report.js';
+import { backoffDelay, retry, zeroUsage } from './retry.js';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -190,6 +191,16 @@ describe('env', () => {
     expect(() => configFromEnv('X', { X_CONCURRENCY: 'many' })).toThrow(/not an integer/);
   });
 
+  // Go's strconv.Atoi rejects these; Number() quietly accepts them, which
+  // would turn a malformed value into a silent surprise instead of the loud
+  // error the contract promises.
+  it('rejects non-decimal integer spellings', () => {
+    for (const bad of ['1e2', '0x10', ' 5', '5.', '5.0']) {
+      expect(() => configFromEnv('X', { X_CONCURRENCY: bad }), bad).toThrow(/not an integer/);
+    }
+    expect(configFromEnv('X', { X_CONCURRENCY: '+5' }).concurrency).toBe(5);
+  });
+
   // The env contract mirrors Go's strconv.ParseBool: the single-letter forms
   // are part of it, and a value it accepts must not become a loud error here.
   it('accepts the full Go ParseBool vocabulary', () => {
@@ -211,6 +222,23 @@ describe('validate', () => {
       validate(baseSuite(p, [new TestCase('c1', 'x'), new TestCase('c1', 'y')])),
     ).toThrow(/duplicate case ID/);
     expect(() => validate(baseSuite(p, [new TestCase('c1', '')]))).toThrow(/empty fingerprint/);
+  });
+
+  // Two identical candidates share a jobKey and a file name: the same job is
+  // dispatched and PAID twice, the second overwriting the first. Found by an
+  // external review of the first consumer (a pasted duplicate in an env list).
+  it('rejects duplicate candidates', () => {
+    const p = fakeProvider();
+    expect(() => validate({ ...baseSuite(p), candidates: [modelA, { ...modelA }] })).toThrow(
+      /duplicate candidate/,
+    );
+    // Same slug pinned to different upstreams is a DIFFERENT candidate.
+    expect(() =>
+      validate({
+        ...baseSuite(p),
+        candidates: [modelA, { ...modelA, providerOrder: ['Alpha'] }],
+      }),
+    ).not.toThrow();
   });
 });
 
@@ -334,6 +362,187 @@ describe('report', () => {
       summaries: summarize([modelA], withObs),
     };
     expect(renderMarkdown(s, rep)).toContain('Observed');
+  });
+});
+
+describe('execute: cancellation and failure isolation', () => {
+  // A signal that is ALREADY aborted when execute starts must stop the run
+  // before the first paid call — addEventListener alone never fires for a
+  // pre-aborted signal, which is exactly how a whole matrix gets paid for
+  // after the caller's timeout already elapsed.
+  it('a pre-aborted signal costs zero provider calls', async () => {
+    const p = fakeProvider();
+    const s = baseSuite(p, [new TestCase('c1', 'one'), new TestCase('c2', 'two')]);
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(execute(s, { signal: ctl.signal })).rejects.toThrow(/cancelled/);
+    expect(p.calls).toBe(0);
+  });
+
+  // The declared deviation from Go: a throwing run() is an ordinary attempt
+  // failure — retried, recorded as errMsg, and billed NOTHING when no raw
+  // was attached to the outcome.
+  it('a throwing run() is retried, recorded, and bills nothing without raw', async () => {
+    const p = fakeProvider();
+    let runCalls = 0;
+    const s: Suite<TestCase, Parsed> = {
+      ...baseSuite(p),
+      config: { runId: 'run1', noJudge: true, attempts: 2 },
+      run: () => {
+        runCalls++;
+        throw new Error('bug in the project run()');
+      },
+    };
+    const rep = await execute(s);
+    expect(runCalls).toBe(2); // attempts is a total; the throw is retried
+    expect(rep.results[0]?.errMsg).toMatch(/bug in the project run/);
+    expect(rep.results[0]?.usage.totalTokens).toBe(0);
+    expect(rep.results[0]?.costUsd).toBe(0);
+  }, 15_000);
+
+  // score() is documented pure-and-cheap, but a bug in it must cost ONE paid
+  // call, not attempts× — in Go a panicking Score escapes retry entirely.
+  it('a throwing score() costs exactly one provider call', async () => {
+    const p = fakeProvider();
+    const s: Suite<TestCase, Parsed> = {
+      ...baseSuite(p),
+      config: { runId: 'run1', noJudge: true, attempts: 3 },
+      score: () => {
+        throw new Error('scorer bug');
+      },
+    };
+    const rep = await execute(s);
+    expect(p.calls).toBe(1); // NOT retried: the provider answered fine
+    expect(rep.results[0]?.errMsg).toMatch(/scorer bug/);
+    // The answer was received and billed; the money was spent regardless.
+    expect(rep.results[0]?.usage.totalTokens).toBe(150);
+  });
+
+  it('a throwing logger becomes a fatal with the partial report, not a bare rejection', async () => {
+    const p = fakeProvider();
+    const s = baseSuite(p);
+    const err = (await execute(s, {
+      log: {
+        logf: (m) => {
+          if (m.startsWith('  ')) throw new Error('logger exploded');
+        },
+      },
+    }).catch((e: unknown) => e)) as ExecuteError<TestCase, Parsed>;
+    expect(err).toBeInstanceOf(ExecuteError);
+    expect(err.report).toBeDefined();
+  });
+
+  it('workers run every job exactly once under concurrency', async () => {
+    const p = fakeProvider();
+    const manyCases = Array.from({ length: 5 }, (_, i) => new TestCase(`c${i}`, `content${i}`));
+    const s: Suite<TestCase, Parsed> = {
+      ...baseSuite(p, manyCases),
+      config: { runId: 'run1', noJudge: true, concurrency: 3 },
+    };
+    const rep = await execute(s);
+    expect(p.calls).toBe(5);
+    expect(rep.results).toHaveLength(5);
+    expect(new Set(rep.results.map((r) => r.case.id())).size).toBe(5);
+  });
+});
+
+describe('execute: stored-file hygiene', () => {
+  // Valid JSON that is not an object is NOT a result: Go's json.Unmarshal
+  // errors on it, and treating it as a zero-filled cache hit would silently
+  // serve a bogus passing result. (JSON null stays a zero-filled hit — Go
+  // accepts null into a struct.)
+  it('a scalar result file is corrupt, not a cache hit', async () => {
+    const p = fakeProvider();
+    const s = baseSuite(p);
+    await execute(s);
+    const raw = join(dir, 'demo_run1', 'raw');
+    const files = await readdir(raw);
+    await writeFile(join(raw, files[0]!), '5', 'utf8');
+    await expect(execute(s)).rejects.toThrow(/corrupt/);
+  });
+
+  it('a corrupt manifest is fatal', async () => {
+    const p = fakeProvider();
+    const s = baseSuite(p);
+    await execute(s);
+    await writeFile(join(dir, 'demo_run1', 'manifest.json'), '"just a string"', 'utf8');
+    await expect(execute(s)).rejects.toThrow(/corrupt/);
+  });
+
+  it('a stored observations: null does not crash summarize', async () => {
+    const p = fakeProvider('broken'); // errors: refresh will NOT overwrite fields
+    const s: Suite<TestCase, Parsed> = {
+      ...baseSuite(p),
+      config: { runId: 'run1', noJudge: true, attempts: 1 },
+    };
+    await execute(s);
+    const raw = join(dir, 'demo_run1', 'raw');
+    const files = await readdir(raw);
+    const stored = JSON.parse(await readFile(join(raw, files[0]!), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(stored['errMsg']).not.toBe('');
+    stored['observations'] = null; // a foreign writer / hand edit
+    await writeFile(join(raw, files[0]!), JSON.stringify(stored), 'utf8');
+
+    // skipErrors reuses the errored result as-is — the one path where the
+    // stored null would reach summarize unrefreshed.
+    const s2: Suite<TestCase, Parsed> = {
+      ...s,
+      config: { runId: 'run1', noJudge: true, attempts: 1, skipErrors: true },
+    };
+    const rep = await execute(s2);
+    expect(rep.results[0]?.observations).toBeUndefined();
+    expect(rep.summaries[0]?.errors).toBe(1);
+  });
+});
+
+describe('execute: judge robustness', () => {
+  const failingJudgeProvider = (): Provider & { calls: number; judgeCalls: number } => {
+    const p = {
+      calls: 0,
+      judgeCalls: 0,
+      complete(req: Request): Promise<Response> {
+        p.calls++;
+        // The judge sends the rendered judging prompt; candidates send 'q'.
+        const isJudge = JSON.stringify(req.messages).includes('judge-prompt');
+        if (isJudge) {
+          p.judgeCalls++;
+          return Promise.reject(new Error('judge upstream down'));
+        }
+        return Promise.resolve(okResponse('{"answer":"ok"}'));
+      },
+    };
+    return p;
+  };
+
+  // The judging pass is commentary on results already paid for; a judge
+  // outage must not discard them.
+  it('a failing judge never fails the run, and its verdict is not persisted', async () => {
+    const p = failingJudgeProvider();
+    const s: Suite<TestCase, Parsed> = {
+      ...baseSuite(p),
+      config: { runId: 'run1', attempts: 1 },
+      judge: { model: modelB, prompt: (c) => `judge-prompt ${c.id()}` },
+    };
+    const rep = await execute(s);
+    expect(rep.verdicts['c1']).toMatch(/judge did not answer/);
+    // Not persisted: a later resume must re-ask instead of caching the outage.
+    const judgeDir = await readdir(join(dir, 'demo_run1', 'judge')).catch(() => []);
+    expect(judgeDir).toHaveLength(0);
+  });
+
+  it('an empty judge prompt skips the case without a paid call', async () => {
+    const p = failingJudgeProvider();
+    const s: Suite<TestCase, Parsed> = {
+      ...baseSuite(p),
+      config: { runId: 'run1', attempts: 1 },
+      judge: { model: modelB, prompt: () => '' },
+    };
+    const rep = await execute(s);
+    expect(p.judgeCalls).toBe(0);
+    expect(rep.verdicts).toEqual({});
   });
 });
 
@@ -531,6 +740,20 @@ describe('execute', () => {
     const onDisk = await readFile(join(dir, 'demo_run1', 'report.md'), 'utf8');
     expect(onDisk).toBe(rep.markdown);
     expect(rep.markdown).toContain('# demo — run run1');
+  });
+
+  it('createdAt survives the observed-params manifest rewrite', async () => {
+    const p = fakeProvider();
+    const s = baseSuite(p);
+    await execute(s);
+    const manifestPath = join(dir, 'demo_run1', 'manifest.json');
+    const first = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, string>;
+    expect(first['createdAt']).not.toBe('');
+    expect(first['observedParams']).toBeDefined();
+
+    await execute(s); // fully cached — nothing may rewrite the manifest
+    const second = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, string>;
+    expect(second['createdAt']).toBe(first['createdAt']);
   });
 
   it('a rejected runId cannot escape the results dir', async () => {

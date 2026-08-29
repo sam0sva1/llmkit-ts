@@ -41,7 +41,13 @@ export class Store {
   constructor(readonly dir: string) {}
 
   static async create(dir: string): Promise<Store> {
-    await mkdir(join(dir, RAW_SUBDIR), { recursive: true });
+    try {
+      await mkdir(join(dir, RAW_SUBDIR), { recursive: true });
+    } catch (err) {
+      throw new Error(`llmkit/evalharness: cannot create results directory ${dir}`, {
+        cause: err,
+      });
+    }
     return new Store(dir);
   }
 
@@ -74,7 +80,14 @@ export class Store {
       throw new Error(`llmkit/evalharness: cannot read result ${name}`, { cause: err });
     }
     try {
-      return { found: true, value: JSON.parse(data) };
+      const parsed: unknown = JSON.parse(data);
+      // Valid JSON that is not an object is not a result. Go's json.Unmarshal
+      // errors on a scalar/array; accepting it here would zero-fill it into a
+      // bogus PASSING cache hit. (null is the one exception Go zero-fills.)
+      if (parsed !== null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+        throw new Error('not a JSON object');
+      }
+      return { found: true, value: parsed };
     } catch (err) {
       throw new Error(
         `llmkit/evalharness: result ${name} is corrupt (delete it to re-run that job)`,
@@ -112,7 +125,13 @@ export class Store {
       throw new Error('llmkit/evalharness: cannot read manifest', { cause: err });
     }
     try {
-      const parsed = JSON.parse(data) as Partial<Manifest>;
+      const raw: unknown = JSON.parse(data);
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        // A scalar manifest zero-filled would surface as a misleading
+        // "different SuiteName" mismatch instead of the truth.
+        throw new Error('not a JSON object');
+      }
+      const parsed = raw as Partial<Manifest>;
       return {
         found: true,
         manifest: {
@@ -177,7 +196,19 @@ export class Store {
       throw err;
     }
     try {
-      return { found: true, record: JSON.parse(data) as VerdictRecord };
+      const raw: unknown = JSON.parse(data);
+      if (
+        typeof raw !== 'object' ||
+        raw === null ||
+        Array.isArray(raw) ||
+        typeof (raw as Partial<VerdictRecord>).verdict !== 'string'
+      ) {
+        // A shapeless verdict would store `undefined` in the report — an
+        // empty Judge section counted as present. Corrupt verdicts are
+        // non-fatal upstream (re-asked), so throwing here is cheap.
+        throw new Error('not a verdict record');
+      }
+      return { found: true, record: raw as VerdictRecord };
     } catch (err) {
       throw new Error(`verdict ${name} is corrupt`, { cause: err });
     }
